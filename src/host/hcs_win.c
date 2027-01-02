@@ -1218,6 +1218,12 @@ static void hcs_state_owner(const wchar_t *path)
     const wchar_t *e = NULL;
     for (const wchar_t *p = path; *p; p++) if (*p == L'\\' || *p == L'/') e = p + 1;   /* with the separator: C:\ stays a root */
     size_t n = e ? (size_t)(e - path) : 0;
+    DWORD he = wacl_owner_hidden(path);
+    if (he == ERROR_ACCESS_DENIED)   /* hidden for this look, perhaps: wacl_child_private() leaves it to us */
+        die("-engine hcs: a state file of this VM (.vmgs or .vmrs, next to the disk) does not let this user see whose it is. If an\n"
+            "administrator's account started the VM before, start it as administrator again, or let that account give you the\n"
+            "file. Do not delete it: the vTPM's keys are in it, and a guest with BitLocker would then open only with its\n"
+            "recovery key.");
     if (!wacl_owner_other_user(path, who, sizeof who)) return;
     if (host_pipe_owner && wacl_owner_is(path, host_pipe_owner)) return;   /* -attach-owner: whose VM this is */
     if (n >= 1100) die("-engine hcs: the VM folder's path is too long");
