@@ -7686,6 +7686,13 @@ static int selftest(const wchar_t *libarg)
             ST(ConvertStringSidToSidA("S-1-5-21-11-22-33-1001", &gone) && wacl_sid_other_user(gone, who, sizeof who) != 0 &&
                wacl_sid_other_user(NULL, who, sizeof who) == 1, "an unknown or missing owner is not this user");
             if (gone) LocalFree(gone);
+            ST(wacl_group_type(SidTypeAlias) && wacl_group_type(SidTypeGroup) && wacl_group_type(SidTypeWellKnownGroup) &&
+               !wacl_group_type(SidTypeUser) && !wacl_group_type(SidTypeDeletedAccount) && !wacl_group_type(SidTypeUnknown) &&
+               !wacl_group_type(SidTypeInvalid), "only a group as the owner is nobody's account");
+            ST(wacl_dir_verdict(0, 0, 0) == ERROR_ACCESS_DENIED, "made private, but someone still has access: refused");
+            ST(!wacl_dir_verdict(0, 2, 0) && !wacl_dir_verdict(0, 1, 0) && !wacl_dir_verdict(ERROR_ACCESS_DENIED, 2, 0), "private after all: fine");
+            ST(wacl_dir_verdict(ERROR_ACCESS_DENIED, 1, 0) == ERROR_ACCESS_DENIED && wacl_dir_verdict(ERROR_ACCESS_DENIED, 0, 1) == ERROR_ACCESS_DENIED,
+               "could not be made private: refused");
             join_w(no, sdir, L"not there");
             ST(!wacl_vm_dir_secure(no, 0, why, sizeof why), "a folder that cannot be looked at is refused");
         }

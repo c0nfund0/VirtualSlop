@@ -1316,7 +1316,7 @@ int hcs_run(const HcsRun *r)
     if (wvmrs) hcs_state_owner(wvmrs);
     DWORD ae = wacl_make_private(wvmgs, host_pipe_owner, 0);
     if (!ae && wvmrs) ae = wacl_make_private(wvmrs, host_pipe_owner, 0);
-    hcs_state_owner(wvmgs);   /* and still the same files */
+    hcs_state_owner(wvmgs);   /* looked at again: no other user's now (it does not prove they are the same files) */
     if (wvmrs) hcs_state_owner(wvmrs);
     if (tpm && (ae || !wacl_volume_keeps_acls(wvmgs) || !wacl_is_private(wvmgs, host_pipe_owner) ||
                 (wvmrs && !wacl_is_private(wvmrs, host_pipe_owner))))

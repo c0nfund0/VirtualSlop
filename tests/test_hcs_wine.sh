@@ -231,7 +231,7 @@ grep -q "no Default Switch on this computer: made vslop's own network \"VirtualS
     ! grep -q "(message box)" $B/win.out $B/net.out ||
     { cat $B/noswitch.out $B/owndhcp.out $B/owndhcpbusy.out $B/nsfail.out $B/nsclash.out $B/denied.out $B/net.out $B/contained.out $B/win.out; echo "FAIL: the network's messages"; exit 1; }
 # -attach-owner counts for this engine too (the pipes' access list, private files): one that is no SID is refused at
-# the start, before any file is made with it (rc2 review)
+# the start (rc2 review)
 if timeout 60 wine $B/win/vslop.exe -engine hcs -display none -hda "$VHD" -guest-os linux -tpm none \
     -attach-owner nobody >$B/owner.out 2>&1 || ! grep -q -- "-attach-owner: not a SID" $B/owner.out; then
     cat $B/owner.out; echo "FAIL: -attach-owner with the Hyper-V engine"; exit 1
