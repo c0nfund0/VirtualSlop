@@ -146,14 +146,15 @@ EOS
         else sh "$IN/vslop-mok.sh" 2>&1; fi
     fi
 
-    # the VSlop boot splash: vslop-logo-on (with vslop-logo.sh and
-    # vslop-logo.png) or vslop-logo-off; from the next boot
+    # the VSlop boot splash: vslop-logo-on (with vslop-logo.sh, from
+    # tools/guest-tools/linux, and vslop-logo.png) or vslop-logo-off; from
+    # the next boot
     TH=/usr/share/plymouth/themes
     if [ -e "$IN/vslop-logo-off" ] && [ -e "$TH/vslop/vslop.plymouth" ] && [ -s "$IN/vslop-logo.sh" ]; then
         sh "$IN/vslop-logo.sh" off 2>&1
     elif [ -s "$IN/vslop-logo-on" ] && [ -s "$IN/vslop-logo.sh" ] && [ -s "$IN/vslop-logo.png" ] &&
          ! cmp -s "$IN/vslop-logo.png" "$TH/vslop/watermark.png"; then
-        sh "$IN/vslop-logo.sh" on "$IN/vslop-logo.png" 2>&1
+        sh "$IN/vslop-logo.sh" on "$IN/vslop-logo.png" --force 2>&1
     fi
 fi
 W=/usr/lib/wsl/lib

@@ -37,6 +37,14 @@ Debian and Ubuntu). Both ways need file transfer on for the VM, which is
 off by default: in vslop-manager Settings, Shared folders, Drag and drop,
 or vslop -agent-files both. Folders: zip them first. To take the entries
 away: sh install.sh --remove-send
+Boot splash (Ubuntu): install.sh also puts the VirtualSlop logo in the
+boot splash, in place of the firmware's; it shows from the next boot (a
+Plymouth theme "vslop", vslop-logo.sh, and a rebuilt initramfs). A splash
+theme you chose yourself is left alone, as are other distributions;
+Kubuntu, Xubuntu and the like have their own theme: --logo replaces it.
+--no-logo skips it; sh install.sh --remove-logo brings the previous splash
+back (later runs then leave it, until --logo). Under the HCS engine the
+picture Hyper-V's firmware draws before GRUB stays: vslop cannot change it.
 Is it connected?   vslop-agent status
 "no agent port": vslop was started with -agent off (or -noagent, or
 -profile secure).

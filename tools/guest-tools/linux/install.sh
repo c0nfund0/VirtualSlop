@@ -21,12 +21,17 @@
 #      (files in /usr/local/share, which run the root copy of the agent;
 #      root), GNOME Files and Caja, which read scripts only from the home
 #      folder, for this user
-#   6. starts the agent and checks that it talks to vslop
+#   6. Ubuntu: the VirtualSlop logo in the boot splash (vslop-logo.sh: a
+#      Plymouth theme, the initramfs rebuilt; root), from the next boot. A
+#      theme you chose yourself stays. Never a reason for this script to fail
+#   7. starts the agent and checks that it talks to vslop
 # All root steps are one sudo call (one password prompt). Run it again at
 # any time: what is already in place is left alone.
 #
-#   sh install.sh [--no-packages] [--no-root] [--no-start] [--no-clock] [--no-send] [--gpup]
+#   sh install.sh [--no-packages] [--no-root] [--no-start] [--no-clock] [--no-send]
+#                 [--no-logo | --logo] [--gpup]
 #   sh install.sh --remove-send
+#   sh install.sh --remove-logo
 #     --no-packages  install no packages (say which are missing)
 #     --no-root      no sudo at all: print the commands to run as root
 #     --no-start     do not start the agent now (it starts at the next login)
@@ -34,6 +39,11 @@
 #                    NTP, or by the agent if it has CAP_SYS_TIME)
 #     --no-send      no right-click entries
 #     --remove-send  take the right-click entries away again, nothing else
+#     --no-logo      leave the boot splash as it is
+#     --logo         set the logo even over a boot splash theme of your own,
+#                    or after --remove-logo
+#     --remove-logo  the previous boot splash back, nothing else; later runs
+#                    leave it (until --logo)
 #     --gpup         also prepare the guest for the host's GPU under vslop's
 #                    HCS engine (-engine hcs -gpu partition): gpup/
 #                    vslop-gpup.sh setup (dkms, Microsoft's dxgkrnl driver,
@@ -93,7 +103,10 @@ WantedBy=multi-user.target"
 say() { echo "vslop-tools: $*"; }
 die() { say "$*"; exit 1; }
 
-no_pkg=0 no_root=0 no_start=0 no_clock=0 gpup=0 no_send=0 remove_send=0
+no_pkg=0 no_root=0 no_start=0 no_clock=0 gpup=0 no_send=0 remove_send=0 remove_logo=0
+# the boot splash logo: auto (the default, set here and nowhere else), on
+# (--logo) or no (--no-logo)
+logo=auto
 for a in "$@"; do
     case $a in
     --no-packages) no_pkg=1 ;;
@@ -103,8 +116,11 @@ for a in "$@"; do
     --no-send) no_send=1 ;;
     --remove-send) remove_send=1 ;;
     --gpup) gpup=1 ;;
-    -h|--help) sed -n '2,43p' "$0"; exit 0 ;;
-    *) die "unknown option $a (--no-packages, --no-root, --no-start, --no-clock, --no-send, --remove-send, --gpup)" ;;
+    --no-logo) logo=no ;;
+    --logo) logo=on ;;
+    --remove-logo) remove_logo=1 ;;
+    -h|--help) sed -n '2,54p' "$0"; exit 0 ;;
+    *) die "unknown option $a (--no-packages, --no-root, --no-start, --no-clock, --no-send, --remove-send, --no-logo, --logo, --remove-logo, --gpup)" ;;
     esac
 done
 [ "$(id -u)" != 0 ] || die "run this as your own desktop user, not as root (it uses sudo for the system steps): sh $0"
@@ -125,6 +141,18 @@ send_script_dir() {   # where GNOME Files and Caja look for this user's scripts
     caja) echo "${XDG_CONFIG_HOME:-$HOME/.config}/caja/scripts" ;;
     esac
 }
+LOGO_SH=$here/vslop-logo.sh
+LOGO_PNG=$here/vslop-logo.png
+if [ $remove_logo = 1 ]; then
+    if [ $no_root = 1 ] || ! command -v sudo >/dev/null 2>&1; then
+        say "as root, run:"
+        echo "  sh '$LOGO_SH' off"
+    else
+        say "removing the boot splash logo needs root; asking sudo"
+        sudo env ${R:+VSLOP_ROOT="$R"} sh "$LOGO_SH" off || die "removing the boot splash logo did not finish (see above)"
+    fi
+    [ $remove_send = 1 ] || exit 0
+fi
 if [ $remove_send = 1 ]; then
     for p in nautilus caja; do
         f="$(send_script_dir $p)/$SEND_NAME"
@@ -284,7 +312,8 @@ fi
 # ---- the root steps, in one sudo call
 # shellcheck disable=SC2016  # expanded by the root shell, not here
 ROOT_SCRIPT='
-R=$1 pm=$2 rule=$3 rule_file=$4 bin_from=$5 svc_bin=$6 unit=$7 unit_file=$8; shift 8
+R=$1 pm=$2 rule=$3 rule_file=$4 bin_from=$5 svc_bin=$6 unit=$7 unit_file=$8
+logo_sh=$9 logo_png=${10} logo_force=${11}; shift 11
 rc=0
 # right-click entries: pairs of file and place, up to "--"
 while [ "$1" != -- ]; do
@@ -324,6 +353,10 @@ if [ -n "$unit" ]; then
         rc=1
     fi
 fi
+# the boot splash last, and never a failure (it says why itself)
+if [ -n "$logo_sh" ]; then
+    VSLOP_ROOT="$R" sh "$logo_sh" on "$logo_png" $logo_force || true
+fi
 exit $rc
 '
 root_rule=""
@@ -357,7 +390,17 @@ if [ $no_send = 0 ]; then
     command -v notify-send >/dev/null 2>&1 || command -v kdialog >/dev/null 2>&1 ||
         say "no notify-send here: the right-click entry sends, but cannot say how it went (package libnotify-bin or libnotify)"
 fi
-steps="${pkgs:+packages ($pkgs), }${root_rule:+the udev rules for the agent port and added CPUs, }${svc_from:+the clock service, }${sends:+right-click entries ($SEND_NAME), }"
+# the boot splash: asked first without root, so that sudo is only for a change
+logo_run="" logo_force=""
+[ $logo = on ] && logo_force=--force
+if [ $logo != no ]; then
+    if [ ! -f "$LOGO_SH" ]; then
+        say "no vslop-logo.sh on this disc: boot splash not changed"
+    elif VSLOP_ROOT="$R" sh "$LOGO_SH" check "$LOGO_PNG" $logo_force; then
+        logo_run=$LOGO_SH
+    fi
+fi
+steps="${logo_run:+the boot splash logo, }${pkgs:+packages ($pkgs), }${root_rule:+the udev rules for the agent port and added CPUs, }${svc_from:+the clock service, }${sends:+right-click entries ($SEND_NAME), }"
 [ -n "$bin_from" ] && [ -z "$svc_from$sends" ] && steps="${steps}the agent's root copy, "
 if [ -n "$steps" ]; then
     if [ $no_root = 0 ] && command -v sudo >/dev/null 2>&1; then
@@ -365,7 +408,8 @@ if [ -n "$steps" ]; then
         set -- --
         for p in $sends; do d=$(send_dst "$p"); set -- "$here/file-manager/${d##*/}" "$d" "$@"; done
         # shellcheck disable=SC2086  # $pkgs: one word per package
-        if ! sudo sh -c "$ROOT_SCRIPT" vslop-install "$R" "$pm" "$root_rule" "$RULE_FILE" "$bin_from" "$SVC_BIN" "$new_unit" "$UNIT_FILE" "$@" $pkgs; then
+        if ! sudo sh -c "$ROOT_SCRIPT" vslop-install "$R" "$pm" "$root_rule" "$RULE_FILE" "$bin_from" "$SVC_BIN" "$new_unit" "$UNIT_FILE" \
+            "$logo_run" "$LOGO_PNG" "$logo_force" "$@" $pkgs; then
             say "a system step failed (see above); the rest goes on"
         fi
     else
@@ -378,6 +422,7 @@ if [ -n "$steps" ]; then
             echo "  udevadm trigger --action=add --subsystem-match=cpu"
         fi
         [ -n "$bin_from" ] && echo "  install -D -m 755 $bin_from $SVC_BIN"
+        [ -n "$logo_run" ] && echo "  sh '$LOGO_SH' on '$LOGO_PNG' $logo_force"
         for p in $sends; do d=$(send_dst "$p"); echo "  install -D -m 644 '$here/file-manager/${d##*/}' $d"; done
         if [ -n "$svc_from" ]; then
             echo "  systemctl daemon-reload; systemctl enable --now vslop-clock.service"
