@@ -212,6 +212,9 @@ user's NTLM hash to that server. Names ending in `.lnk`, `.url`, `.scf`,
 `.library-ms`, `.searchConnector-ms`, `.website`, `.appref-ms`, `.theme`,
 `.themepack`, `.pif`, `.desklink`, `.mapimail`, and `desktop.ini`,
 `autorun.inf`, `folder.htt`, get a `_` at the end (`x.url` -> `x.url_`).
+The guest agent does the same with a name from the host (since 0.7.1), and
+refuses a file ("no space") that would leave less than 64 MiB free on the
+guest's disk, before it writes anything.
 
 ## Host side (src/ctl/agent.c)
 

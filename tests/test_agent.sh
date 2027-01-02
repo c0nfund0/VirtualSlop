@@ -40,6 +40,12 @@ if echo 'int main(void){return 0;}' | cc -fsanitize=thread -x c -o $B/probe - 2>
     echo "PASS: guest agent over a stream under TSan: $(tail -n 1 $B/log-stream-tsan)"
 fi
 cc -std=gnu11 -O1 -g -Wall -Wextra -Werror $SAN -Isrc -o $B/vslop-agent tools/guest-agent/vslop-agent.c src/ctl/agent_proto.c
+# files from the host: names, and only what fits on the disk
+RECV=$(mktemp -d build/agent-recv.XXXXXX)
+ASAN_OPTIONS=detect_leaks=0 python3 tests/test_agent_recv.py $B/vslop-agent "$RECV/in" >$B/log-recv 2>&1 ||
+    { cat $B/log-recv; echo "FAIL: the guest agent receiving files"; exit 1; }
+echo "PASS: the guest agent receiving files: $(tail -n 1 $B/log-recv)"
+rm -rf "$RECV"
 ASAN_OPTIONS=detect_leaks=0 $RUN $B/test_agent_stream vsock $B/vslop-agent >$B/log-vsock 2>&1 ||
     { cat $B/log-vsock; echo "FAIL: the guest agent over vsock"; exit 1; }
 if grep -q '^SKIP' $B/log-vsock; then grep '^SKIP' $B/log-vsock

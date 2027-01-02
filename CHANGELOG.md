@@ -402,6 +402,10 @@ moves those lines under a new version heading (docs/RELEASING.md).
 - HCS: "Starting the fast view" no longer stays over the guest's picture
   when the fast view does not start; it goes after 5 seconds, and
   "Booting" after 2 (it was 2 minutes). The log says what is missing.
+- Files sent from the host to a guest: a file that does not fit on the
+  guest's disk is refused at once instead of filling it, and shortcuts and
+  folder settings (`.url`, `.lnk`, `desktop.ini`, ...) get a `_` at the end,
+  as files from a guest already do. Needs the guest tools of this version.
 - Windows guests: copy and paste and files between the guest and the host
   stopped about a minute after the logon, when the agent's service started:
   the service never let the agent of the user's session in, and would have
