@@ -15,6 +15,10 @@ Every release passes the gate in [RELEASING.md](RELEASING.md): the full
 Windows" below always means run with WHP on a real Windows host, not under
 Wine or on KVM.
 
+**Version numbers** (owner, 2027-01-02): 0.X.0 brings features, 0.X.Y only
+fixes. A fix release never waits for a feature
+([RELEASING.md](RELEASING.md)).
+
 ## 0.2 - the manager and the VM window (2026-12-19)
 
 What was written up to 2026-12-19: the VM manager with Settings pages,
@@ -513,14 +517,43 @@ On WHP, boot an imported appliance and check its disks and settings.
     doorbell stall in the NAT; `vslop set` refusing a UUID change with
     `-tpm-protect user`.
 
+## 0.7.1 - fixes only (owner, 2027-01-02)
+
+- A file or folder that cannot be sent to the host or the guest says so in
+  a message the user sees, not only in the log.
+- The screen log's "made in" time is never negative.
+- Seamless mode: the VM's own window no longer lags behind while a guest
+  window is dragged.
+- The capability mask in `src/core/engine.h` gets 64 bits: all 32 are used,
+  so the next capability would not build.
+- The Linux package's requirements are named where it is downloaded (Ubuntu
+  24.04 or newer, the libraries it needs).
+- What the 0.7.0 candidates and release bring up.
+
+## 0.8.0 - sending between VMs, seamless on the whole desktop (owner, 2027-01-02)
+
+- Sending files from one guest to another through the guest agent, off by
+  default and switched on for each VM.
+- Sending whole folders, between guests and to and from the host.
+- Seamless mode over the host's whole desktop, not only the area where the
+  VM's window was.
+- docs/ENGINES.md and `engine_caps()` tell Windows and Linux hosts apart,
+  and the Linux window and manager ask that table too.
+- Faster disks and network through I/O completion, and shared folders
+  changed while the VM runs (started once the owner uses 0.7.0 daily).
+
+Done when: the release gate passes, and two VMs on Windows send each other
+a file and a folder, and refuse when either one has it switched off.
+
 ## 1.0.0 - signing, installation, compatibility and stability
 
-The owner folded 0.8.0 into 1.0.0 (2026-12-28): after 0.7.0 no new
-features, only what makes vslop trustworthy. That means signed programs,
+The owner folded the older 0.8.0 plan into 1.0.0 (2026-12-28). Since
+2027-01-02 a new 0.8.0 (above) holds the remaining features; 1.0.0 itself
+adds none, only what makes vslop trustworthy. That means signed programs,
 an installer, every feature run on Windows, and release candidates with
 soak tests.
 
-### Windows installation, signing and compatibility (was 0.8.0)
+### Windows installation, signing and compatibility (was the older 0.8.0)
 
 - Every user-facing feature run on Windows: the manager's dialogs and
   imports, background VMs and the Windows service, the close dialog and
