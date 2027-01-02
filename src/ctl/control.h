@@ -266,6 +266,11 @@ int ctl_savestate(char *msg, size_t msgn);
 Disk *ctl_cdrom_drive(int tools);
 int ctl_cdrom_insert(int tools, const char *path, char *msg, size_t msgn);
 int ctl_cdrom_eject(char *msg, size_t msgn);
+/* The window's tick Devices > Guest Tools CD: is the guest tools disc in a
+ * drive, and put it in or take it out (the other of the two), which
+ * vm.cfg's guest-tools keeps for the next start. */
+int ctl_tools_in(void);
+int ctl_tools_toggle(char *msg, size_t msgn);
 /* Disk hot-plug (0.6: `disk attach|detach` here, the window's Devices >
  * Attach disk / Detach disk). Any thread, the lock NOT held.
  * ctl_disk_attach(): name, a bare file name ending in .img, .raw or .vhd in the

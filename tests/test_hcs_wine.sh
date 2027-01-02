@@ -16,6 +16,7 @@
 # covers: src/host/hcs_win.c src/host/hcn_win.c src/core/hcs_doc.c src/vslop.c
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/hcs-wine"; . tests/tidy.sh
 MINGW=x86_64-w64-mingw32-gcc
 if [ "$HCS_WINE" = 0 ] || ! command -v wine >/dev/null || ! command -v $MINGW >/dev/null || ! command -v qemu-img >/dev/null ||
    [ ! -f build/vslop.exe ]; then
@@ -24,6 +25,7 @@ fi
 B=build/hcs-wine
 mkdir -p $B/win $B/vm
 export WINEPREFIX="$PWD/$B/prefix" WINEDEBUG=-all
+trap 'wineserver -k 2>/dev/null || true' EXIT   # (a prefix of its own)
 [ -d "$WINEPREFIX/drive_c/windows/system32" ] || wineboot -i >/dev/null 2>&1
 $MINGW -shared -O2 -Wall -Wextra -Werror -o "$WINEPREFIX/drive_c/windows/system32/computecore.dll" tests/stub_computecore.c
 $MINGW -shared -O2 -Wall -Wextra -Werror -o "$WINEPREFIX/drive_c/windows/system32/computenetwork.dll" tests/stub_computenetwork.c -lole32
@@ -228,6 +230,14 @@ grep -q "no Default Switch on this computer: made vslop's own network \"VirtualS
     grep -q "(message box) The VM starts without a network: its network card it is restricted" $B/contained.out &&
     ! grep -q "(message box)" $B/win.out $B/net.out ||
     { cat $B/noswitch.out $B/owndhcp.out $B/owndhcpbusy.out $B/nsfail.out $B/nsclash.out $B/denied.out $B/net.out $B/contained.out $B/win.out; echo "FAIL: the network's messages"; exit 1; }
+# -attach-owner counts for this engine too (the pipes' access list, private files): one that is no SID is refused at
+# the start (rc2 review)
+if timeout 60 wine $B/win/vslop.exe -engine hcs -display none -hda "$VHD" -guest-os linux -tpm none \
+    -attach-owner nobody >$B/owner.out 2>&1 || ! grep -q -- "-attach-owner: not a SID" $B/owner.out; then
+    cat $B/owner.out; echo "FAIL: -attach-owner with the Hyper-V engine"; exit 1
+fi
+run owner -hda "$VHD" -guest-os linux -tpm none -attach-owner S-1-5-21-11-22-33-1001
+! grep -q "left out:.*-attach-owner" $B/owner.out || { cat $B/owner.out; echo "FAIL: -attach-owner said to be left out"; exit 1; }
 # the control port's pause and resume (as the manager's Pause button): Hyper-V's calls, idempotent, stat says so;
 # shutdown while paused resumes first
 CP=$((20000 + RANDOM % 20000))
@@ -408,14 +418,24 @@ if command -v qemu-img >/dev/null && [ -x build/vslop ]; then
 else echo "note: no qemu-img or build/vslop: the differencing VHD case skipped"; fi
 if timeout 120 wine $B/win/vslop.exe -engine hcs -display none -hda "$VHD" -usbdev 1-2 >$B/hand.out 2>&1 ||
    ! grep -q "\-usbdev cannot be used" $B/hand.out; then cat $B/hand.out; echo "FAIL: -usbdev by hand not refused"; exit 1; fi
-# an elevated vslop drops its privileges before the guest-facing services start; a failed drop is said, the VM runs on
+# an elevated vslop drops its privileges before the guest-facing services start; when that fails, or Windows does not
+# say whether it is elevated, the VM is stopped (security review R2)
 VSLOP_HCS_TEST_DROP=1 run drop -hda "$VHD" -guest-os linux -tpm none
-grep -q "privileges removed for good\|privileges could not be removed" $B/drop.out || { cat $B/drop.out; echo "FAIL: no privilege drop"; exit 1; }
-VSLOP_HCS_TEST_DROP=fail run dropfail -hda "$VHD" -guest-os linux -tpm none
-grep -q "privileges could not be removed (error 5): the VM runs on" $B/dropfail.out && grep -q "the VM is off" $B/dropfail.out ||
-    { cat $B/dropfail.out; echo "FAIL: a failed drop stopped the start"; exit 1; }
+grep -q "privileges removed for good" $B/drop.out && grep -q "the VM is off" $B/drop.out || { cat $B/drop.out; echo "FAIL: no privilege drop"; exit 1; }
+for how in fail:5 query:1; do
+    rm -f $B/dropfail.log
+    VSLOP_HCS_TEST_DROP=${how%:*} VSLOP_STUB_HCS_LOG="$(winepath -w $B/dropfail.log)" timeout 120 wine $B/win/vslop.exe -engine hcs \
+        -display none -hda "$VHD" -guest-os linux -tpm none >$B/dropfail.out 2>&1 && { cat $B/dropfail.out; echo "FAIL: a failed drop (${how%:*}): no error"; exit 1; }
+    grep -q "rights could not be given up.*(error ${how#*:}): the VM was stopped" $B/dropfail.out &&
+        grep -q "^terminate" $B/dropfail.log && ! grep -q "the VM is off" $B/dropfail.out ||
+        { cat $B/dropfail.out $B/dropfail.log; echo "FAIL: a failed drop (${how%:*}) did not stop the VM"; exit 1; }
+done
 unset VSLOP_HCS_TEST_DROP   # (dash keeps a function call's assignments)
 grep -q "without libtpms" $B/tpm.out && { cat $B/tpm.out; echo "FAIL: -engine hcs -tpm asked for libtpms"; exit 1; }
+# a %LOCALAPPDATA% too long for the private folder's path is refused, and no folder is made (security review R4)
+LONG='C:\\'$(head -c 1085 /dev/zero | tr '\0' 'x')
+VSLOP_HCS_TEST_SEAL=1 timeout 120 wine cmd /c "set LOCALAPPDATA=$LONG&& $(winepath -w $B/win/vslop.exe) -engine hcs -display none -hda $VHD -guest-os windows" >$B/long.out 2>&1 || true
+grep -q "LOCALAPPDATA% is too long a path" $B/long.out || { cat $B/long.out; echo "FAIL: a too long LOCALAPPDATA"; exit 1; }
 # the vTPM's state on a volume without access lists (VSLOP_HCS_TEST_SEAL=1 acts as FAT): the plain disk.vmgs
 # moves into %LOCALAPPDATA%'s private folder, is sealed into disk.vmgs.vsenc after the run (DPAPI: Wine has no
 # TPM key provider) and deleted; the next start unseals it, runs from the private copy, seals it again

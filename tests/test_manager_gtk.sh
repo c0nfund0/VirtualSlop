@@ -28,11 +28,13 @@ make -s B="$B" "$B/vslop-manager" || fail "vslop-manager does not build"
 W="$(mktemp -d "$(realpath "$B")/manager-gtk-test.XXXXXX")"
 XP="" RUN=""
 cleanup() {
+    RC=$?
     for f in "$W"/lib/*/running.pid; do   # a VM a failed test left
         [ -f "$f" ] && "$B/vslop" stop "$(dirname "$f")" --force --library "$W/lib" >/dev/null 2>&1
     done
     [ -n "$XP" ] && kill "$XP" 2>/dev/null
     [ -n "$RUN" ] && rm -rf "$RUN"
+    [ $RC != 0 ] || rm -rf "${W:?}/lib" "${W:?}/home"   # the VMs' disks; the pictures stay
     true
 }
 trap cleanup EXIT

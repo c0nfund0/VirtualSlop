@@ -103,8 +103,6 @@
 #define IDC_UUID        1229
 #define IDC_UUID_NEW    1230
 #define IDC_TOOLS       1231
-#define IDC_TOOLSFILE   1232
-#define IDC_TOOLS_BROWSE 1233
 #define IDC_CLOSE       1234
 #define IDC_NET_HOST    1235
 #define IDC_NET_LAN     1236

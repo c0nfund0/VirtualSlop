@@ -25,6 +25,7 @@
 # covers: src/disk/ova.c src/disk/ova.h src/disk/ovf.c src/disk/ovf.h src/disk/img_read.c src/disk/img_read.h src/disk/inflate.c src/disk/inflate.h src/disk/xml_lite.c src/disk/xml_lite.h src/disk/disk_copy.c src/ctl/vmlib.c tests/make_ova.py src/disk/ova_export.c src/disk/ova_export.h src/disk/ovf_write.c src/disk/ovf_write.h src/disk/vmdk_write.c src/disk/vmdk_write.h src/disk/deflate.c src/disk/deflate.h tests/test_ova_export.c
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/ova-test"; . tests/tidy.sh
 B=build/ova-test
 rm -rf $B; mkdir -p $B/fx/vbox $B/fx/vmware
 fail() { echo "FAIL: vslop import: $*"; exit 1; }

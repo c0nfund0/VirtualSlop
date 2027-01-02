@@ -521,14 +521,14 @@ On WHP, boot an imported appliance and check its disks and settings.
 
 - A file or folder that cannot be sent to the host or the guest says so in
   a message the user sees, not only in the log.
-- The screen log's "made in" time is never negative.
 - Seamless mode: the VM's own window no longer lags behind while a guest
   window is dragged.
-- The capability mask in `src/core/engine.h` gets 64 bits: all 32 are used,
-  so the next capability would not build.
 - The Linux package's requirements are named where it is downloaded (Ubuntu
   24.04 or newer, the libraries it needs).
 - What the 0.7.0 candidates and release bring up.
+
+(The screen log's "made in" time and the 64-bit capability mask went into
+0.7.0-rc2 instead; owner, 2027-01-02.)
 
 ## 0.8.0 - sending between VMs, seamless on the whole desktop (owner, 2027-01-02)
 

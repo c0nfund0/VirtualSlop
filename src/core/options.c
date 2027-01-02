@@ -352,9 +352,10 @@ const OptDef opts_machine[] = {
           "  -hda MyVM.vbox  a VirtualBox VM's disk in its current state (snapshots included);\n"
           "            -vbox-snapshot NAME: as in that snapshot instead, writes kept in memory only\n"),
     OPT_H("-guest-tools", NULL,   /* -guest-tools [FILE]: opts_parse() itself (the platform's default FILE) */
-          "  -guest-tools [FILE]  the guest tools disc (drivers, install scripts) as a\n"
-          "            second, read-only CD drive beside -cdrom; FILE defaults to\n"
-          "            vslop-tools.iso next to vslop. Build it: tools/make_guest_tools.py\n"),
+          "  -guest-tools [on|off]  the guest tools disc (drivers, install scripts) as a\n"
+          "            second, read-only CD drive beside -cdrom: vslop-tools.iso next to\n"
+          "            vslop (built by tools/make_guest_tools.py). Another disc, for tests\n"
+          "            and on the command line only: -guest-tools FILE\n"),
     OPT_V("-net", opt_net, "-net: none, internal=NAME (with ,model=, ,mac= and ,capture=), bridge,ifname=NAME (the same), or user with ,host (or ,nohost), ,restrict=internet|hostonly|isolated, ,model=e1000e or ,model=virtio, ,mac=XX:XX:XX:XX:XX:XX, ,capture=FILE[,capture-max=MB], ,dns-hosts=FILE, ,dns=sinkhole:IP, ,redirect=IP:PORT-HOSTPORT and ,ipv6=on|off; every card also ,rate=, ,rate-in=, ,rate-out= and ,link=on|off",
           "  -net user network card (virtio-net) with user-mode NAT: the guest\n"
           "            gets 10.0.2.15 by DHCP; -net none: no card (default)\n"
@@ -711,7 +712,8 @@ int opts_parse(int *argcp, char ***argvp, const OptPlat *p)
         if (!strcmp(a, "-compact") && i + 1 < argc) return disk_compact(argv[i + 1]) ? 0 : 1;
         if (!strcmp(a, "-resize") && i + 2 < argc) return disk_resize_main(argv[i + 1], argv[i + 2]);
         if (!strcmp(a, "-guest-tools")) {   /* FILE is optional: the next word unless it is an option */
-            vm_opts.tools_iso = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : p->guest_tools_default();
+            const char *v = (i + 1 < argc && argv[i + 1][0] != '-') ? argv[++i] : "on";   /* on, off or FILE */
+            vm_opts.tools_iso = !strcmp(v, "off") ? NULL : !strcmp(v, "on") ? p->guest_tools_default() : v;
             continue;
         }
         int taken = 0, rc = -1;
@@ -811,7 +813,8 @@ int opts_check(int argc, char **argv, const OptPlat *p)
         }
         if (!strcmp(a, "-guest-tools")) {   /* as opts_parse(): FILE only when the next word is not an option */
             int n = i + 1 < argc && argv[i + 1][0] != '-' ? 2 : 1;
-            printf("ok\t%d\t%d\t%s\t%s\n", i, n, n == 2 ? "vm" : "extra", a);   /* vm.cfg's guest-tools needs a FILE */
+            int file = n == 2 && strcmp(argv[i + 1], "on") && strcmp(argv[i + 1], "off");
+            printf("ok\t%d\t%d\t%s\t%s\n", i, n, file ? "extra" : "vm", a);   /* vm.cfg's guest-tools is a switch: no FILE */
             i += n - 1;
             continue;
         }

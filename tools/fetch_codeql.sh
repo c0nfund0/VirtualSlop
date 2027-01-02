@@ -40,6 +40,8 @@ DEST=$(pwd)/../codeql
 rm -rf "$DEST"
 mkdir -p "$DEST"
 tar xzf codeql-bundle-linux64.tar.gz -C "$DEST" --strip-components=1
+# unpacked: the archive is not needed again (about as large as what it held)
+rm -f codeql-bundle-linux64.tar.gz codeql-bundle-linux64.tar.gz.checksum.txt
 chmod +x "$DEST/codeql" "$DEST"/tools/*/codeql 2>/dev/null || true
 "$DEST/codeql" version
 echo "CodeQL CLI $VER in $DEST (use: tools/codeql_gate.sh --local)"

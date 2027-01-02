@@ -8,6 +8,7 @@
 # takes about 1 GB.
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/tpm-snap-kvm build/tpm-test-state"; . tests/tidy.sh
 make -s tpm-check 2>/dev/null || { echo "SKIP: TPM test (built without libtpms: see tools/fetch_libtpms.sh)"; exit 0; }
 make -s build/test_tpm
 S=build/tpm-test-state

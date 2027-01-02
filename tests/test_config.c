@@ -59,11 +59,14 @@ static void good_files(void)
            "-m|512|-append| console=ttyS0 |-usb");
     /* no folder in the config's name: paths stay as they are */
     EXPECT("vm.cfg", "hda = disk.img\n", "-hda|disk.img");
-    /* -guest-tools: a path, relative to the config's folder */
-    EXPECT("/vms/w/vm.cfg", "guest-tools = tools/vslop-tools.iso\n", "-guest-tools|/vms/w/tools/vslop-tools.iso");
+    /* -guest-tools: a switch for vslop's own disc; an older file's path is "on", and never reaches vslop */
+    EXPECT("/vms/w/vm.cfg", "guest-tools = on\n", "-guest-tools");
+    EXPECT("/vms/w/vm.cfg", "guest-tools\n", "-guest-tools");
+    EXPECT("/vms/w/vm.cfg", "guest-tools = off\nm = 64\n", "-m|64");
+    EXPECT("/vms/w/vm.cfg", "guest-tools = tools/vslop-tools.iso\n", "-guest-tools");
     EXPECT("./vm.cfg", "hda = disk.img\n", "-hda|./disk.img");
     /* a path that would read as an option: never passed bare */
-    EXPECT("vm.cfg", "guest-tools = -m\nhda = -x.img\n", "-guest-tools|./-m|-hda|./-x.img");
+    EXPECT("vm.cfg", "guest-tools = -m\nhda = -x.img\n", "-guest-tools|-hda|./-x.img");
     EXPECT("vm.cfg", "share = t=-d\n", "-share|t=./-d");
     /* switches with on/off */
     EXPECT("vm.cfg", "usb = on\nnoapic = yes\nide = 0\n", "-usb|-noapic");

@@ -184,8 +184,20 @@ static void test_text(void)
     CHECK(!fv_fixed_parse((const uint8_t *)"x", 1, &pp, sizeof pp), "pointer: wrong size");
 }
 
+/* the band over the boot view: each text goes by itself */
+static void test_band(void)
+{
+    uint64_t t = 1000000;
+    CHECK(fv_boot_band(t, t, 0) == FV_BAND_BOOTING && fv_boot_band(t + 1999, t, 0) == FV_BAND_BOOTING, "booting: at first");
+    CHECK(fv_boot_band(t + 2000, t, 0) == FV_BAND_NONE && fv_boot_band(t + 100000, t, 0) == FV_BAND_NONE, "booting: gone after 2 s");
+    CHECK(fv_boot_band(t + 30000, t, t + 30000) == FV_BAND_STARTING && fv_boot_band(t + 34999, t, t + 30000) == FV_BAND_STARTING, "starting: once connected");
+    CHECK(fv_boot_band(t + 35000, t, t + 30000) == FV_BAND_NONE && fv_boot_band(t + 90000, t, t + 30000) == FV_BAND_NONE,
+          "starting: gone after 5 s, also when the guest stays connected without a picture");
+}
+
 int main(void)
 {
+    test_band();
     test_limits();
     test_hello();
     test_frames();

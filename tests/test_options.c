@@ -227,6 +227,8 @@ int main(void)
     CHECK(!strcmp(vm_opts.tools_iso, "default-tools.iso") && !g_bios_fast && !strcmp(vm_opts.kernel, "bz"));
     CHECK(parse("-guest-tools", "mine.iso", "-bios", "OVMF.fd", "-bios-vars", "v.fd", (char *)NULL) == -1);
     CHECK(!strcmp(vm_opts.tools_iso, "mine.iso") && !strcmp(vm_opts.bios, "OVMF.fd") && !strcmp(g_bios_vars, "v.fd"));
+    CHECK(parse("-guest-tools", "on", "-fda", "f.img", (char *)NULL) == -1 && !strcmp(vm_opts.tools_iso, "default-tools.iso"));
+    CHECK(parse("-guest-tools", "off", "-fda", "f.img", (char *)NULL) == -1 && !vm_opts.tools_iso);
 
     /* the platform's own options, and its exit code */
     plat_calls = 0;

@@ -256,6 +256,9 @@ How the build and tests compile these: docs/CODING.md 1.3a.
 - `Makefile` - Linux-side build, `make test` and `make test-changed`
 - `tools/test_changed.py` - `make test-changed`: picks the tests covering
   the changed files (docs/CODING.md 7.4a); `tests/test_select.sh` tests it
+- `tests/tidy.sh` + `tests/tidy.py` - a test that passed deletes its disk
+  images, saved states and Wine prefix, one that failed keeps them;
+  `tests/test_tidy.sh` tests it on made-up files
 - `tools/test_shard.py` - runs one of N shares of `make test` (CI's four
   make-test jobs), balanced by `tests/test_times.txt` once that file is
   committed (it is not yet; until then by a guess from each test's name),
@@ -325,6 +328,9 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   `tools/guest-tools/` (`windows/install.ps1` checks signatures before
   installing). `--check-updates` only reports. `tests/test_guest_tools.sh`
   checks the second CD drive on AHCI and IDE
+- `tools/guest-tools/linux/vslop-logo.sh` - the VirtualSlop logo in an Ubuntu
+  guest's boot splash (run by `linux/install.sh`; the logo is
+  `docs/assets/vslop-icon.png`). `tests/test_guest_logo.sh`
 - the HCS engine's guest side (docs/HCS_ENGINE.md "Preparing the guest"):
   `tools/guest-agent/win/vslop-screen.c` (the VSlopScreen service: the
   fast view's capture, input replay, the staged folder; its desktop

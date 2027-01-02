@@ -7,6 +7,7 @@
 # covers: src/manager_import.h src/manager_core.h src/core/options.c src/ctl/ctl_options.c src/core/vslop_config.c src/core/vslop_config.h
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/import-test"; . tests/tidy.sh
 B=build/import-test
 rm -rf $B; mkdir -p $B
 . tests/srcs.sh

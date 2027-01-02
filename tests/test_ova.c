@@ -169,6 +169,16 @@ static void test_xml(void)
     };
     for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++)
         CHECK(!xparse(bad[i].doc, strlen(bad[i].doc), &c, err, sizeof err) && strstr(err, bad[i].why), "bad XML %zu refused (%s): %s", i, bad[i].why, err);
+    /* cut anywhere, in a buffer of exactly that size (review R6): refused, nothing read behind it */
+    static const char *const cut[] = { "<?xml version='1.0'?><a/>", "<!-- c --><a/>", "<a><![CDATA[x]]></a>", "<a><!-- x --></a>" };
+    for (size_t i = 0; i < sizeof cut / sizeof cut[0]; i++)
+        for (size_t n = 1; n < strlen(cut[i]); n++) {
+            char *b = malloc(n);
+            if (!b) break;
+            memcpy(b, cut[i], n);
+            CHECK(!xparse(b, n, &c, err, sizeof err), "cut after %zu bytes: %.*s", n, (int)n, cut[i]);
+            free(b);
+        }
     CHECK(!xparse("<a>\0</a>", 8, &c, err, sizeof err) && strstr(err, "NUL"), "NUL: %s", err);
     CHECK(!xparse("\xFF\xFE<\0a\0/\0>\0", 10, &c, err, sizeof err) && strstr(err, "UTF-16"), "UTF-16: %s", err);
     const char *ok = "\xEF\xBB\xBF<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- c --><r xmlns:p='u'><p:x v=\"a&amp;b&#x41;&#66;&lt;\">  t&gt;1 <![CDATA[<raw>]]> </p:x>\n</r>";

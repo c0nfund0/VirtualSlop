@@ -9,6 +9,7 @@
 # address without a password, a bad password file, -profile secure).
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/vnc-linux"; . tests/tidy.sh
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo "SKIP: VNC guest test: no /dev/kvm"; exit 0; }
 make -s build/vslop
 B=build/vnc-linux

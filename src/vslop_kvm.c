@@ -2641,14 +2641,9 @@ static void kdb_wake(void)
     uint64_t one = 1;
     if (write(kdb_wake_fd, &one, sizeof one) < 0) { /* already signalled (counter full): it wakes anyway */ }
 }
-static void *kdb_thread(void *arg)
+static void kdb_thread(void *arg)   /* host_thread() blocks CPU 0's timer and the CPUs' stop signal */
 {
     (void)arg;
-    sigset_t ss;
-    sigemptyset(&ss);
-    sigaddset(&ss, SIGALRM);
-    sigaddset(&ss, SIGUSR1);
-    pthread_sigmask(SIG_BLOCK, &ss, NULL);   /* CPU 0's timer and the CPUs' stop signal are not ours */
     kdb_self = 1;
     int n = doorbell_count();
     uint64_t spin = doorbell_spin_ns(), until = 0;
@@ -2676,7 +2671,6 @@ static void *kdb_thread(void *arg)
         doorbell_run(!until);
         until = spin ? host_ns() + spin : 0;
     }
-    return NULL;
 }
 static const DoorbellPlat kdb_plat = { kdb_create, kdb_arm, kdb_disarm, kdb_pending, kdb_wake };
 /* A device wants CPU 0 in machine_poll() soon (work left for the poll).
@@ -2696,15 +2690,15 @@ static void kdb_start(void)
     doorbell_platform_note(!kdb_have ? "none (this KVM has no ioeventfd)"
                            : kdb_any_len ? "KVM ioeventfd (any write size)" : "KVM ioeventfd (2-byte writes)");
     if (!doorbell_count()) return;
-    pthread_t th;
     kdb_wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    if (kdb_wake_fd < 0 || pthread_create(&th, NULL, kdb_thread, NULL)) {
+    /* host_thread(): started before the sandbox, it has to enter the file
+     * rules by itself (rc1 review: a plain thread stayed outside them) */
+    if (kdb_wake_fd < 0 || !host_thread(kdb_thread, NULL)) {
         /* no thread: nothing may be armed, or notifies would wait forever */
         vlog(LOG_WARN, "doorbells: cannot start their thread; queue notifies exit to vslop as before");
         doorbell_shutdown();   /* disarms whatever vm_create() armed */
         return;
     }
-    pthread_detach(th);
 }
 
 static void kvm_open(void)

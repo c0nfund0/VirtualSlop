@@ -92,7 +92,9 @@ Numbered as before 2026-12-19; other files cite them by number.
    agent reads docs/AGENT_HANDOFF.md before its first commit and
    docs/BENCH_REPORTS.md after every pull.
 9. **Tests** (owner, 2026-12-19): `make test-changed` while developing and
-   before handing work back. CI runs the same selection on a pull request,
+   before handing work back; an agent runs only the tests its task needs, never
+   the whole suite. A test that makes disk images or a Wine prefix of its own
+   uses `tests/tidy.sh`, which deletes them when it passes. CI runs the same selection on a pull request,
    the whole suite (all of `make test` and more) nightly, before a release
    and on a pull request that touches the files everything is built on
    (docs/CI_RUNNER.md); locally before a merge only when CI cannot cover
@@ -111,6 +113,18 @@ Numbered as before 2026-12-19; other files cite them by number.
     Run such code only in a container or VM that holds nothing but throwaway
     files, until its tests have passed there. (A test's cleanup once followed
     `..` and deleted files across the checkout and its worktrees.)
+13. **Short release notes** (owner, 2027-01-02). GitHub's release notes are the
+    version's CHANGELOG.md section, copied as it is, so both follow this:
+    - One bullet per change, one sentence, at most 25 words: what the user
+      notices, in plain words. No paragraphs, no nested lists.
+    - How it works, options, limits and tests belong in docs/; link there.
+      Internal changes that users do not notice are left out.
+    - Small related fixes share a bullet. At most about 10 bullets under each
+      of Added, Changed and Fixed, the most important first.
+    - Above them only what the user must do or know before updating (a
+      BitLocker key, a changed default), at most three lines.
+    - Before a release, shorten the section to this and read the draft on
+      GitHub as a user would.
 
 ## Goal
 VirtualSlop is a small PC virtual machine for modern Windows and Linux guests; the

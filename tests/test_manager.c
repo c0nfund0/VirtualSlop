@@ -808,12 +808,12 @@ static void service_tests(void)
     vm.nshare = 2;
     snprintf(vm.share[0], MGR_PATH, "a=E:\\share");
     snprintf(vm.share[1], MGR_PATH, "b=..\\up,ro");
-    mgr_other_set(&vm, "guest-tools", "C:\\vslop\\vslop-tools.iso");
+    mgr_other_set(&vm, "guest-tools", "on");
     mgr_other_set(&vm, "vga", "virtio");
     snprintf(vm.extra, sizeof vm.extra, "-smp 4 \"-x y\"");
     CHECK(!strcmp(mgr_other_get(&vm, "vga"), "virtio") && !mgr_other_get(&vm, "uuid"), "other get");
     MgrGrant g[16];
-    int n = mgr_service_grants(&vm, "C:\\lib\\My VM", "C:\\vslop\\vslop.exe", NULL, g, 16);
+    int n = mgr_service_grants(&vm, "C:\\lib\\My VM", "C:\\vslop\\vslop.exe", "C:\\vslop\\vslop-tools.iso", g, 16);
     int seen = 0;
     for (int i = 0; i < n; i++) {
         if (!strcmp(g[i].path, "C:\\lib\\My VM") && g[i].write && g[i].dir) seen |= 1;
@@ -875,7 +875,7 @@ static void service_tests(void)
     /* review D24: the TPM state inside the VM's folder is granted on its
      * own (vslop cuts its access list from the folder's) */
     snprintf(vm.tpm, sizeof vm.tpm, "tpm.state");
-    n = mgr_service_grants(&vm, "C:\\lib\\My VM", "C:\\vslop\\vslop.exe", NULL, g, 16);
+    n = mgr_service_grants(&vm, "C:\\lib\\My VM", "C:\\vslop\\vslop.exe", "C:\\vslop\\vslop-tools.iso", g, 16);
     seen = 0;
     for (int i = 0; i < n; i++) if (!strcmp(g[i].path, "C:\\lib\\My VM\\tpm.state") && g[i].write && !g[i].dir) seen = 1;
     CHECK(seen && n == 7, "grants: the TPM state inside the folder (%d entries)", n);
@@ -884,13 +884,13 @@ static void service_tests(void)
     vm.tpm[0] = 0;
     char tb[MGR_PATH];
     CHECK(mgr_tpm_file(&vm, tb, sizeof tb) && !strcmp(tb, "disk.img.tpm"), "default TPM file: disk.img.tpm");
-    n = mgr_service_grants(&vm, "C:\\lib\\My VM", "C:\\vslop\\vslop.exe", NULL, g, 16);
+    n = mgr_service_grants(&vm, "C:\\lib\\My VM", "C:\\vslop\\vslop.exe", "C:\\vslop\\vslop-tools.iso", g, 16);
     seen = 0;
     for (int i = 0; i < n; i++) if (!strcmp(g[i].path, "C:\\lib\\My VM\\disk.img.tpm") && g[i].write && !g[i].dir) seen = 1;
     CHECK(seen && n == 7, "grants: the default TPM state (%d entries)", n);
     snprintf(vm.tpm, sizeof vm.tpm, "none");
     CHECK(!mgr_tpm_file(&vm, tb, sizeof tb), "tpm = none: no TPM file");
-    n = mgr_service_grants(&vm, "C:\\lib\\My VM", "C:\\vslop\\vslop.exe", NULL, g, 16);
+    n = mgr_service_grants(&vm, "C:\\lib\\My VM", "C:\\vslop\\vslop.exe", "C:\\vslop\\vslop-tools.iso", g, 16);
     CHECK(n == 6, "grants: no TPM with tpm = none (%d entries)", n);
     vm.tpm[0] = 0; vm.bios[0] = 0;
     CHECK(!mgr_tpm_file(&vm, tb, sizeof tb), "built-in BIOS: no default TPM");

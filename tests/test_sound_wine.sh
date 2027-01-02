@@ -26,11 +26,12 @@ $MINGW $CF -s -municode -mwindows -o "$B/guest.exe" $W/vslop-screen.c $W/screen_
 $MINGW $CF -s -municode -o "$B/host.exe" tests/test_hcs_audio_win.c src/core/fastaudio.c src/core/log.c -lws2_32 -lole32 -luuid
 $MINGW $CF -Wconversion -Wshadow -Wno-sign-conversion -c -o "$B/w.o" src/host/wasapi_out_win.c
 $MINGW $CF -Wshadow -c -o "$B/w.o" $W/sound_wasapi.c
-export WINEPREFIX="$B/prefix" WINEDEBUG=-all
+export WINEDEBUG=-all
 # no Mono, no Gecko, and no sound driver at all
 export WINEDLLOVERRIDES="mscoree,mshtml,winepulse.drv,winealsa.drv,wineoss.drv="
-trap 'wineserver -k 2>/dev/null' EXIT
-[ -d "$WINEPREFIX/drive_c/windows/system32" ] || wineboot -i >/dev/null 2>&1
+# the Wine prefix all tests share ($WINEPREFIX, ~/.wine): never wineserver -k here
+timeout 60 wineserver -w || true   # a test before this one may have left Wine on another display
+[ -d "${WINEPREFIX:-$HOME/.wine}/drive_c/windows/system32" ] || wineboot -i >/dev/null 2>&1
 rm -f "$B/guest.log"
 if ! timeout 150 wine "$B/host.exe" "$(winepath -w "$B/guest.exe")" "$(winepath -w "$B/guest.log")" >"$B/out" 2>"$B/err"; then
     cat "$B/out" "$B/err"; tail -30 "$B/guest.log"; echo "FAIL: the guest's sound under Wine"; exit 1

@@ -49,7 +49,7 @@ the fast view's picture stream (below).
 | CPU limit changed while the VM runs | `cpu-limit` | yes, any guest | no | not yet (docs/CPU_HOTPLUG.md "HCS") |
 | CPUs added and taken back while the VM runs | `cpu-count` | Linux guests, with `-max-cpus` | no | HCS: no way found |
 | Changing the memory while the VM runs | `memory-size` | with a maximum (`-mem-max`) and a virtio-mem driver in the guest | no | not yet (docs/HCS_ENGINE.md) |
-| CD drive, guest tools disc (Insert disc..., Insert Guest Tools CD, Eject; an empty drive without `-cdrom`: `-cd-drive`, 0.7.0) | `cdrom` | yes | yes at start (read-only ISOs on SCSI: `-guest-tools`, `-cdrom`); no changing discs while it runs, `-cd-drive` left out with a note | HCS: no eject or insert while running yet |
+| CD drive, guest tools disc (Insert disc..., Guest Tools CD, Eject; an empty drive without `-cdrom`: `-cd-drive`, 0.7.0) | `cdrom` | yes | yes at start (read-only ISOs on SCSI: `-guest-tools`, `-cdrom`); no changing discs while it runs (the Guest Tools CD tick is for the next start), `-cd-drive` left out with a note | HCS: no eject or insert while running yet |
 | Host USB devices | `usb` | yes | no | vslop's own USB controller |
 | Guest agent channel | `guest-channel` | yes (virtio-serial) | yes (Hyper-V socket) | |
 | Files dropped on the window | - (the guest agent's files, no command) | yes | yes (both views) | off unless file transfer is on for the VM (`agent-files`, 0.7.0); not while vslop runs elevated: Devices > Send files instead |

@@ -23,7 +23,7 @@ done
 make -s build/vslop
 W=build/vrng-linux
 rm -rf $W; mkdir -p $W
-trap 'rm -rf $W' EXIT
+trap 'RC=$?; [ $RC != 0 ] || rm -rf $W' EXIT
 bsdtar -xf $ISO -C $W boot/vmlinuz-virt boot/modloop-virt
 unsquashfs -q -d $W/m $W/boot/modloop-virt >/dev/null 2>&1 || true
 KO=""

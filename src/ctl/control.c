@@ -1351,6 +1351,40 @@ int ctl_cdrom_eject(char *msg, size_t msgn)
     snprintf(msg, msgn, "cdrom: %s %s", ctl_cdrom_name(d), was ? "is empty now" : "was empty");
     return 1;
 }
+static Disk *ctl_tools_drive(void)   /* lock held: the drive the guest tools disc is in, or NULL */
+{
+    Disk *d[2] = { &tools_cd, &cd };
+    for (int i = 0; i < 2; i++)
+        if (d[i]->drive && d[i]->present && d[i]->path &&
+            ((vm_opts.tools_default && !strcmp(d[i]->path, vm_opts.tools_default)) || (vm_opts.tools_iso && !strcmp(d[i]->path, vm_opts.tools_iso))))
+            return d[i];
+    return NULL;
+}
+int ctl_tools_in(void)
+{
+    LOCK();
+    int in = ctl_tools_drive() != NULL;
+    UNLOCK();
+    return in;
+}
+int ctl_tools_toggle(char *msg, size_t msgn)
+{
+    Disk old;
+    char note[160];
+    LOCK();
+    Disk *d = ctl_tools_drive();
+    int ok = d && cd_media_swap(d, NULL, &old);
+    UNLOCK();
+    if (ok) {
+        cd_media_close(&old);
+        snprintf(msg, msgn, "cdrom: the guest tools disc is out of %s", ctl_cdrom_name(d));
+    } else if (d) return snprintf(msg, msgn, "cdrom: %s cannot be changed while the machine runs", ctl_cdrom_name(d)), 0;
+    else if (!ctl_cdrom_insert(1, NULL, msg, msgn)) return 0;
+    ctl_cfg_set("guest-tools", ok ? NULL : "on", note, sizeof note);
+    size_t n = strlen(msg);
+    if (n < msgn) snprintf(msg + n, msgn - n, "%s", note);
+    return 1;
+}
 /* "cdrom": what is in the drive; "cdrom insert tools|FILE": FILE a bare
  * name ending in .iso in the VM's folder (-config) or else the -snapdir
  * folder (the working folder by default), as snapshot save's names: a

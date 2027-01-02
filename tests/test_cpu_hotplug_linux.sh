@@ -29,7 +29,7 @@ make -s build/vslop
 W=${CPU_HOTPLUG_DIR:-build}/cpu-hotplug-linux
 rm -rf "$W"; mkdir -p "$W/snap"
 VM=""
-trap '[ -z "$VM" ] || kill $VM 2>/dev/null || true; rm -rf "$W"' EXIT
+trap 'RC=$?; [ -z "$VM" ] || kill $VM 2>/dev/null || true; [ $RC != 0 ] || rm -rf "$W"' EXIT
 bsdtar -xf $ISO -C "$W" boot/vmlinuz-virt
 KERNEL=${CPU_HOTPLUG_KERNEL:-$W/boot/vmlinuz-virt}
 python3 tests/make_initrd.py "$W/initrd.gz" "$BB" >/dev/null

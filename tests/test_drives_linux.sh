@@ -28,7 +28,7 @@ for c in bsdtar unsquashfs python3; do command -v $c >/dev/null || { echo "SKIP:
 make -s build/vslop
 W=build/drives-linux
 rm -rf $W; mkdir -p $W
-trap 'rm -rf $W' EXIT
+trap 'RC=$?; [ $RC != 0 ] || rm -rf $W' EXIT
 bsdtar -xf $ISO -C $W boot/vmlinuz-virt boot/modloop-virt
 MODS="virtio_blk crc64 crc64_rocksoft_generic crc64-rocksoft t10-pi sd_mod cdrom sr_mod failover net_failover virtio_net e1000e af_packet"
 KO=""
@@ -58,7 +58,7 @@ if [ "${NIC:-1}" = 1 ]; then   # a web server on the host: card 1 (,host) may re
     mkdir -p $W/www; echo vslop-nic-served >$W/www/m.txt
     python3 -m http.server $HP --bind 127.0.0.1 --directory $W/www >$W/http.log 2>&1 &
     HTTP=$!
-    trap 'kill $HTTP 2>/dev/null; rm -rf $W' EXIT
+    trap 'RC=$?; kill $HTTP 2>/dev/null; [ $RC != 0 ] || rm -rf $W' EXIT
     NETK="for e in eth0 eth1; do ifconfig \$e up; done; sleep 2; for e in eth0 eth1; do udhcpc -i \$e -s /bin/dhcp.script -q -n -t 5 2>&1 | grep -o 'dhcp: .*'; done; \
 for e in eth0 eth1; do echo mac-\$e \$(cat /sys/class/net/\$e/address) \$(basename \$(readlink /sys/class/net/\$e/device/driver)); done; \
 echo via1=\$(echo GET /m.txt | nc -w 3 10.0.3.2 $HP 2>&1 | grep -o 'vslop-nic-served'); echo via0=\$(echo GET /m.txt | nc -w 3 10.0.2.2 $HP 2>&1 | head -c 40 | tr -c 'a-z0-9-' _);"

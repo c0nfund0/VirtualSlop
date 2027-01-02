@@ -14,6 +14,7 @@
 # (exit 0) without them.
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/virtiofs-snap-linux"; . tests/tidy.sh
 ISO=build/test-alpine.iso
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo "SKIP: virtio-fs snapshots (no usable /dev/kvm)"; exit 0; }
 BB=$(command -v busybox || true)

@@ -9,6 +9,7 @@
 # empty folder. Last, the real vslop refuses such a VM.
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/vmfolder-links-test"; . tests/tidy.sh
 . tests/srcs.sh
 B=build/vmfolder-links-test
 rm -rf $B; mkdir -p $B/files

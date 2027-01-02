@@ -34,8 +34,9 @@ partition, shutdown and power off.
   fast view and window). So once the VM has started, and before any of
   those takes data, an elevated vslop removes every privilege but
   SeChangeNotify from its token for good (SeDebug, SeBackup, SeRestore,
-  SeTakeOwnership, SeLoadDriver, SeImpersonate, ...); a failure is said
-  in console.log and the VM runs on. The Administrators group cannot be
+  SeTakeOwnership, SeLoadDriver, SeImpersonate, ...). When that fails, or
+  Windows does not say whether vslop is elevated, the VM is stopped
+  (0.7.0; before, it ran on with the privileges). The Administrators group cannot be
   taken out of a running process, and the integrity level stays High
   (Medium is untried with HCS and the VM worker's pipe;
   `VSLOP_HCS_IL=medium` tries it). The full fix, a small elevated HCS
@@ -363,7 +364,7 @@ asked again until the manager restarts; Cancel does not start). Prepare the gues
 vslop's native engine (or under HCS, which has a network since 0.7.0:
 below), then switch the engine.
 
-**Under HCS too (0.7.0)**, `-guest-tools [FILE]` (vm.cfg `guest-tools`,
+**Under HCS too (0.7.0)**, `-guest-tools` (vm.cfg `guest-tools = on`,
 the manager's "Guest tools disc") and `-cdrom FILE` are attached as
 read-only ISOs on the synthetic SCSI controller (LUN 1 and 2; Microsoft's
 HCS schema: an Attachment of Type `Iso`, `ReadOnly`). The VM gets read

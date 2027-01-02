@@ -52,6 +52,7 @@ jobs:
     permissions:
       contents: read
       security-events: read   # the CodeQL gate
+      checks: read            # ... and whether CodeQL has analysed this very commit
     outputs:
       tag: ${{ steps.check.outputs.tag }}
       sha: ${{ steps.check.outputs.sha }}
@@ -75,7 +76,10 @@ jobs:
       - name: No open Critical or High CodeQL alert (tools/codeql_gate.sh)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: sh tools/codeql_gate.sh --ref refs/heads/bootstrap
+        # of the commit this run releases, not only of bootstrap as it is now
+        run: |
+          SHA=$(git rev-parse 'HEAD^{commit}')
+          sh tools/codeql_gate.sh --sha "$SHA" --wait 5 --ref refs/heads/bootstrap
 
       - name: Check the version, the commit and an existing tag
         id: check
@@ -84,7 +88,8 @@ jobs:
           TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           set -e
-          python3 tools/release_tool.py tag-check "$TAG" | tee -a "$GITHUB_OUTPUT"
+          # not through a pipe: that would hide its exit status (tests/test_ci_policy.sh)
+          python3 tools/release_tool.py tag-check "$TAG" >>"$GITHUB_OUTPUT"
           SHA=$(git rev-parse 'HEAD^{commit}')
           # only the run's own commit: the one linux-tests.yml tests (it
           # checks out github.sha) is the one tagged and built
@@ -92,6 +97,10 @@ jobs:
             { echo "::error::checked out $SHA, but this run is for $GITHUB_SHA"; exit 1; }
           git merge-base --is-ancestor "$SHA" origin/bootstrap ||
             { echo "::error::$SHA is not on bootstrap: release only what was merged there"; exit 1; }
+          # bootstrap's own line: a commit from inside a pull request was never bootstrap, nor scanned as it
+          git rev-list --first-parent origin/bootstrap >"$RUNNER_TEMP/line"
+          grep -qx "$SHA" "$RUNNER_TEMP/line" ||
+            { echo "::error::$SHA is only a commit inside a merged pull request: release a merge into bootstrap"; exit 1; }
           R=$GITHUB_REPOSITORY
           if OBJ=$(gh api "repos/$R/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha' 2>/dev/null); then
             read -r TYPE T <<<"$OBJ"

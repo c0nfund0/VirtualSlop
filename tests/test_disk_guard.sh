@@ -11,6 +11,7 @@
 # with qemu-img when it is there).
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/disk-guard-test"; . tests/tidy.sh
 B=build/disk-guard-test
 rm -rf $B; mkdir -p $B
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined"

@@ -58,7 +58,7 @@ typedef struct {
     /* Display */
     GtkWidget *vga, *usb, *vinput, *gpu3d, *mon;
     /* Storage */
-    GtkWidget *disks, *dadd, *dnew, *cadd, *dedit, *dsize, *ddel, *hdbus, *tools, *toolsfile, *toolsrow;
+    GtkWidget *disks, *dadd, *dnew, *cadd, *dedit, *dsize, *ddel, *hdbus, *tools;
     Drive drv[2 + MGR_DISKS];
     int ndrv;
     /* Network, Shared folders */
@@ -682,7 +682,6 @@ static void enable(Set *s)
     gtk_widget_set_sensitive(s->keepvars, uefi);
     gtk_widget_set_sensitive(s->varsrow, vars);
     gtk_widget_set_sensitive(s->tpmfile, gm_on(s->tpm));
-    gtk_widget_set_sensitive(s->toolsrow, gm_on(s->tools));
     gtk_widget_set_sensitive(s->adirrow, gm_on(s->afiles));
     gtk_widget_set_sensitive(s->mic, gm_on(s->audio));
     gtk_widget_set_sensitive(s->mon, gm_sel(s->vga) != 1);   /* Standard VGA has one monitor */
@@ -866,8 +865,6 @@ static void build_storage(Set *s, const MgrVm *vm)
     static const char *const cols[] = { "Drive", "File", "Controller", "Access" };
     static const int w[] = { 100, 250, 120, 90 };
     GtkWidget *g = page(s, PG_STORAGE, grid()), *b = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-    char td[MGR_PATH] = "";
-    const char *gt = OPT("guest-tools");
     wide(g, 0, table(cols, w, 4, &s->disks));
     s->dadd = button(b, "Add _disk...", G_CALLBACK(on_dadd), s);
     s->dnew = button(b, "Cr_eate disk...", G_CALLBACK(on_dnew), s);
@@ -879,12 +876,8 @@ static void build_storage(Set *s, const MgrVm *vm)
     const char *hb = OPT("hd-bus");
     s->hdbus = choice(hdbus_lab, hdbus_val, HDBUS_N, is(hb, "sata") ? "ahci" : hb);
     gm_grid(g, 2, "Boot disk c_ontroller:", s->hdbus);
-    if (gm_env.vslop[0]) { char dir[MGR_PATH]; mgr_dirname(gm_env.vslop, dir, sizeof dir); if (!mgr_join(dir, "vslop-tools.iso", td, sizeof td)) td[0] = 0; }
-    s->tools = gm_check("Guest _tools disc:", gt != NULL);
-    s->toolsfile = gm_entry(gt && *gt ? gt : td, 0);
-    s->toolsrow = gm_file_row(s->toolsfile, "Guest tools disc", "CD/DVD images", "*.iso;*.ISO", 0);
-    gtk_grid_attach(GTK_GRID(g), s->tools, 0, 3, 1, 1);
-    right(g, 3, s->toolsrow);
+    s->tools = gm_check("Guest _tools disc in the VM (drivers and the guest agent; it comes with vslop)", OPT("guest-tools") != NULL);
+    wide(g, 3, s->tools);
     wide(g, 4, gm_note("The first hard disk starts the VM; a CD starts it when the boot order has d first. Disks stay where they are: Remove takes a disk out of this VM and "
                        "does not delete its file. Up to 8 more disks and CDs. Create disk and Size... work at once, not at OK."));
     if (vm->hda[0]) { Drive *x = &s->drv[s->ndrv++]; x->role = DR_HDA; snprintf(x->d.file, MGR_PATH, "%s", vm->hda); }
@@ -1180,9 +1173,8 @@ static int store(Set *s, MgrVm *v)
     if (strlen(e) >= sizeof v->extra) return bad(s, PG_GENERAL, s->extra, "The extra options are too long.");
     snprintf(v->extra, sizeof v->extra, "%s", e);
     if (!mgr_extra_ok(v->extra, why, sizeof why)) return bad(s, PG_GENERAL, s->extra, "%s", why);
-    const char *uu = gm_get(s->uuid), *gt = gm_get(s->toolsfile), *bv = gm_get(s->vars);
+    const char *uu = gm_get(s->uuid), *bv = gm_get(s->vars);
     if (!uuid_ok(s, was, uu)) return 0;
-    if (strlen(gt) >= MGR_PATH || (gt[0] && !mgr_value_ok(gt))) return bad(s, PG_STORAGE, s->toolsfile, "The guest tools disc: a file.");
     if (strlen(bv) >= MGR_PATH || (bv[0] && !mgr_value_ok(bv))) return bad(s, PG_SECURITY, s->vars, "The UEFI variables: a file name.");
     if (!v->bios[0] || !gm_on(s->keepvars)) bv = NULL;   /* only with UEFI firmware, and kept */
     else if (!bv[0]) bv = MGR_VARS_FILE;
@@ -1216,7 +1208,7 @@ static int store(Set *s, MgrVm *v)
         !mgr_other_set(v, "uuid", uu[0] ? uu : NULL) ||
         (is(mgr_other_get(was, "tpm-protect"), "user") && !gm_on(s->tpmuser) && !mgr_other_set(v, "tpm-protect", NULL)) ||
         !mgr_other_set(v, "bios-vars", bv) || (bvf[0] && !mgr_other_set(v, "bios-vars-from", bvf)) ||
-        !mgr_other_set(v, "guest-tools", gm_on(s->tools) ? gt : NULL)) {
+        !mgr_other_set(v, "guest-tools", gm_on(s->tools) ? "on" : NULL)) {
         gm_say(win(s), GTK_MESSAGE_WARNING, "Too many other options in vm.cfg.");
         return 0;
     }
@@ -1286,7 +1278,7 @@ void gm_do_settings(const GmVm *sel)
     gtk_box_pack_start(GTK_BOX(h), s->stack, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(content(s->d)), h, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(content(s->d)), gm_note("Changes take effect at the next start."), FALSE, FALSE, 0);
-    GtkWidget *ch[] = { s->fw, s->os, s->vga }, *tg[] = { s->keepvars, s->tpm, s->tools, s->afiles, s->audio, s->vnc, s->ctl, s->cpumax };
+    GtkWidget *ch[] = { s->fw, s->os, s->vga }, *tg[] = { s->keepvars, s->tpm, s->afiles, s->audio, s->vnc, s->ctl, s->cpumax };
     for (size_t i = 0; i < G_N_ELEMENTS(ch); i++) g_signal_connect(ch[i], "changed", G_CALLBACK(on_change), s);
     for (size_t i = 0; i < G_N_ELEMENTS(tg); i++) g_signal_connect(tg[i], "toggled", G_CALLBACK(on_change), s);
     g_signal_connect(s->cpus, "value-changed", G_CALLBACK(on_change), s);

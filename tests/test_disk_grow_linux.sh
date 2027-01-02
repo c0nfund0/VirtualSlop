@@ -37,7 +37,7 @@ make -s build/vslop
 W=${DISK_GROW_DIR:-build}/disk-grow-linux
 rm -rf "$W"; mkdir -p "$W/snap"
 VM=""
-trap '[ -z "$VM" ] || kill $VM 2>/dev/null || true; rm -rf "$W"' EXIT
+trap 'RC=$?; [ -z "$VM" ] || kill $VM 2>/dev/null || true; [ $RC != 0 ] || rm -rf "$W"' EXIT
 bsdtar -xf $ISO -C "$W" boot/vmlinuz-virt boot/modloop-virt
 MODS="crc64 crc64_rocksoft_generic crc64-rocksoft t10-pi nvme-core nvme virtio_blk crc16 crc32c_generic mbcache jbd2 ext4"
 KO=""

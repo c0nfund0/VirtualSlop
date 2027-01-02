@@ -22,6 +22,7 @@
 # (tests/test_linux_boot.sh).
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/hyperv-linux"; . tests/tidy.sh
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo "SKIP: -hyperv on KVM (no usable /dev/kvm)"; exit 0; }
 make -s build/vslop
 W=build/hyperv-linux

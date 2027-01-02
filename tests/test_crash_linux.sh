@@ -17,6 +17,7 @@
 # Needs /dev/kvm, gcc -m16, ld, python3. Skips (exit 0) without them.
 set -e
 cd "$(dirname "$0")/.."
+TIDY="build/crashtest"; . tests/tidy.sh
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || { echo "SKIP: crashed state on KVM (no usable /dev/kvm)"; exit 0; }
 command -v python3 >/dev/null || { echo "SKIP: crashed state on KVM (needs python3)"; exit 0; }
 make -s build/vslop

@@ -12,6 +12,7 @@
  *                           tests/test_control.sh to check
  */
 #define STUB_OWN_FILES   /* real files: the cdrom tests' discs */
+#define STUB_OWN_SAVE    /* vm.cfg is really written, any other file is not */
 #include "control_stub.h"
 #include "version.h"   /* VSLOP_VERSION_NUM: the version command */
 #include <fcntl.h>
@@ -28,6 +29,16 @@ uint64_t host_size(HostFile f) { struct stat st; return fstat(f, &st) ? 0 : (uin
 int host_pread(HostFile f, uint64_t off, void *buf, uint32_t n) { return pread(f, buf, n, (off_t)off) == (ssize_t)n; }
 int host_pwrite(HostFile f, uint64_t off, const void *buf, uint32_t n) { (void)f; (void)off; (void)buf; (void)n; return 0; }
 void host_close(HostFile f) { close(f); }
+int host_save_pieces_ex(const char *path, const HostPiece *v, int nv, HostSaveProgress cb, void *ctx)
+{
+    (void)cb; (void)ctx;
+    if (!cfg_file || strcmp(path, cfg_file)) return 1;
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    int ok = 1;
+    for (int i = 0; i < nv; i++) ok &= fwrite(v[i].p, 1, v[i].n, f) == v[i].n;
+    return !fclose(f) && ok;
+}
 int host_list_dir(const char *dir, int (*fn)(void *, const char *), void *ctx) { (void)dir; (void)fn; (void)ctx; return 0; }
 
 static int fails, checks;
@@ -974,6 +985,31 @@ static void test_cdrom(const char *dir)
     CHECK(atapi_sense(&asc) == 6 && asc == 0x28, "unit attention after insert");
     CHECK(!(atapi_pio(cap, buf, sizeof buf, &got) & ATA_ERR) && got == 8 && buf[3] == 31, "READ CAPACITY: the new disc's 32 sectors");
     CHECK(!(atapi_pio(rd, buf, sizeof buf, &got) & ATA_ERR) && got == 2048 && buf[0] == 0x77 && buf[2047] == 0x77, "READ: the new disc's bytes");
+    /* the window's tick: out and in again, kept in vm.cfg; someone else's disc is no tools disc */
+    {
+        char cf[600], m[1500], txt[200];
+        const char *cfg0 = cfg_file;
+        snprintf(cf, sizeof cf, "%s/vm.cfg", dir);
+        cfg_file = cf;
+        static const struct { int in; const char *want; } step[] = { { 0, "m = 64\n" }, { 1, "m = 64\nguest-tools = on\n" }, { 0, "m = 64\n" } };
+        FILE *f = fopen(cf, "wb");
+        CHECK(f && fputs("m = 64\nguest-tools = C:\\old\\vslop-tools.iso\n", f) >= 0 && !fclose(f), "a VM's file");
+        CHECK(ctl_tools_in(), "the tools disc is in: ticked");
+        for (int i = 0; i < 3; i++) {
+            size_t n = 0;
+            CHECK(ctl_tools_toggle(m, sizeof m) && ctl_tools_in() == step[i].in && strstr(m, "kept in vm.cfg"), "tick %d: %s", i, m);
+            if ((f = fopen(cf, "rb"))) { n = fread(txt, 1, sizeof txt - 1, f); fclose(f); }
+            txt[n] = 0;
+            CHECK(!strcmp(txt, step[i].want), "tick %d: vm.cfg: %s", i, txt);
+        }
+        CHECK(starts(cmd("cdrom insert disc-a.iso"), "OK") && !ctl_tools_in(), "another disc: no tick");
+        vm_opts.tools_default = NULL;
+        CHECK(!ctl_tools_toggle(m, sizeof m) && starts(cmd("cdrom"), "OK cdrom disc-a.iso"), "no tools disc beside vslop: refused, the disc stays: %s", m);
+        vm_opts.tools_default = t;
+        cfg_file = cfg0;
+        remove(cf);
+        CHECK(starts(cmd("cdrom insert tools"), "OK"), "the tools disc again");
+    }
     /* a file by name: a bare .iso name in the folder only */
     r = cmd("cdrom insert disc-a.iso");
     CHECK(starts(r, "OK") && strstr(r, "disc-a.iso"), "insert FILE: %s", r);
