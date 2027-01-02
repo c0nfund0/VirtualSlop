@@ -165,8 +165,10 @@ writes the line only when its Security box is ticked, so no line means
 monitor), ...
 (the list is `cfg_opts[]` in `src/core/vslop_config.h`; `docs/USAGE.md`
 explains each option). Paths in `bios`, `bios-vars`, `tpm`, `snapdir`,
-`kernel`, `initrd`, `agent-dir`, `guest-tools`, `disk`, `share` are
-relative to the folder.
+`kernel`, `initrd`, `agent-dir`, `disk`, `share` are
+relative to the folder. `guest-tools` is a switch since 0.7.0 (`on`: the
+`vslop-tools.iso` next to vslop); a path there, as older managers wrote,
+is read as `on`.
 
 ## labels.cfg: the group and tags (vslop-manager 0.6)
 

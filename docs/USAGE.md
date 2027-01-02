@@ -170,7 +170,7 @@ The menu bar:
   shared, by its bus ID, and the steps to share one; "USB devices from
   the host" below), Send
   files to the guest... (needs the guest agent and file transfer on for
-  the VM: `-agent-files both`), Open received files, Insert disc..., Insert Guest Tools CD, Eject CD, Attach disk..., Detach
+  the VM: `-agent-files both`), Open received files, Insert disc..., Guest Tools CD (a tick), Eject CD, Attach disk..., Detach
   disk ("Adding a disk to a running VM"), Grow disk ("Making a disk larger
   while the VM runs").
 - **View**: Full screen, Fit the window to the guest screen, Seamless
@@ -2506,7 +2506,16 @@ Drivers and an install script for guests, as a second CD drive beside
 
     python3 tools/make_guest_tools.py        # writes build/vslop-tools.iso (about 10 MB)
     vslop ... -guest-tools                   # vslop-tools.iso next to vslop(.exe)
-    vslop ... -guest-tools path/to/vslop-tools.iso
+
+In vslop-manager: Settings > Storage, tick "Guest tools disc in the VM"
+(vm.cfg `guest-tools = on`). It is always the `vslop-tools.iso` next to
+vslop, so after an update of vslop the VM gets the new disc at its next
+start; there is no file to choose (since 0.7.0; a file named in an older
+vm.cfg is read as `on`). In the VM window: Devices > Guest Tools CD, ticked
+while the disc is in; a click puts it in or takes it out, and the next
+start does the same. With `-engine hcs` the tick is for the next start: that
+engine changes no disc while the VM runs. Only on the command line, for
+tests, `-guest-tools FILE` takes another disc.
 
 The Windows ZIPs and Linux tarball carry `vslop-tools.iso` next to the
 programs, so `-guest-tools` works offline from an unpacked release; the
@@ -2551,8 +2560,8 @@ at the next start).
 **Changing the disc while the VM runs** (0.5). The VM window's Devices >
 Insert disc... (0.7) opens a file picker for any disc image (an ISO in
 any folder: the virtio-win drivers, an installer) and puts it into the
-CD drive; Devices > Insert Guest Tools CD puts `vslop-tools.iso` (beside vslop) into the CD
-drive of a running VM (also Host+D, in the Linux SDL window too), and
+CD drive; Devices > Guest Tools CD puts `vslop-tools.iso` (beside vslop) into the CD
+drive of a running VM or takes it out (also Host+D, in the Linux SDL window too), and
 Devices > Eject CD takes the disc out; the
 control port does the same with `cdrom insert tools`, `cdrom insert
 FILE.iso` (a bare name in the VM's folder or `-snapdir`) and `cdrom

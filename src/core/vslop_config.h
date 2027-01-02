@@ -94,7 +94,7 @@ static const CfgOpt cfg_opts[] = {
     { "usb", CFG_FLAG },     { "nested", CFG_ONOFF }, { "hyperv", CFG_VALUE }, { "ahci", CFG_FLAG },
     { "ide", CFG_FLAG },     { "noapic", CFG_FLAG },  { "nofast", CFG_FLAG },
     { "x2apic", CFG_ONOFF },  /* since 0.6.1: on by default, "x2apic = off" */
-    { "gditext", CFG_FLAG }, { "guest-tools", CFG_PATH },
+    { "gditext", CFG_FLAG }, { "guest-tools", CFG_ONOFF },   /* vslop's own disc; before 0.7.0 a path (read as on) */
     { "werror", CFG_VALUE }, { "disk-reserve", CFG_VALUE }, { "on-crash", CFG_VALUE }, { "hd-bus", CFG_VALUE }, { "sandbox", CFG_GONE },
     { "agent", CFG_ONOFF },  { "rng", CFG_ONOFF },  { "noagent", CFG_FLAG }, { "agent-dir", CFG_PATH },
     { "agent-clip", CFG_VALUE }, { "agent-files", CFG_VALUE },

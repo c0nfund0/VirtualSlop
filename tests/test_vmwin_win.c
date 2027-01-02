@@ -49,7 +49,8 @@ static int ran[VMC_COUNT], guest_keys, last_guest_vk, st_paused, st_crashed, st_
 static wchar_t box_text[4096];
 static void st_cmd(HWND h, int c) { (void)h; if (c > 0 && c < VMC_COUNT) ran[c]++; }
 static int st_usb = 1;
-static int st_cdrom = 1;   /* the machine has a CD drive (Devices > Insert Guest Tools CD) */
+static int st_cdrom = 1;   /* the machine has a CD drive (Devices > Guest Tools CD) */
+static int st_tools, st_tools_next;   /* the guest tools disc is in; only for the next start (-engine hcs) */
 static int st_audio = 1, st_mic;   /* a sound card; its microphone on (Devices > Microphone) */
 static int st_ndisk;   /* Devices > Detach disk: extra disks on AHCI ports 3 and 5 when 2 */
 static int st_monitors = 1, st_mon_on[4] = { 1, 1, 1, 1 };   /* Devices > Monitors */
@@ -62,7 +63,7 @@ static void st_state(VmwState *s)
         s->grow_ok[i] = i != 1;
         snprintf(s->grow_text[i], sizeof s->grow_text[i], i == 1 ? "b.img (SATA, 4.0 GB) - SATA or IDE: only while the VM is off" : "R&D \xc3\xa4\t.img (NVMe, 64.0 GB)");
     }
-    s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->agent_files = st_agent; s->seamless_ok = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom;
+    s->paused = st_paused; s->crashed = st_crashed; s->agent = st_agent; s->agent_files = st_agent; s->seamless_ok = st_agent; s->snapshot = 1; s->usb = st_usb; s->cdrom = st_cdrom; s->tools = st_tools; s->tools_next = st_tools_next;
     s->disk_attach = 1;
     s->audio = st_audio; s->mic = st_mic;
     s->ndisk = st_ndisk;
@@ -997,11 +998,11 @@ int main(int argc, char **argv)
         GetMenuStringW(bar, VMW_ID(VMC_SEAMLESS), st, 160, MF_BYCOMMAND);
         CHECK(wcsstr(st, L"Sea&mless mode") && wcsstr(st, L"+S"), "Seamless mode shows its host key: %ls", st);
     }
-    /* Devices > Insert Guest Tools CD / Eject CD (0.5): greyed, saying why, without a CD drive */
+    /* Devices > Guest Tools CD (a tick) / Eject CD: greyed, saying why, without a CD drive */
     {
         wchar_t ct[160];
         GetMenuStringW(bar, VMW_ID(VMC_CD_TOOLS), ct, 160, MF_BYCOMMAND);
-        CHECK(!wcscmp(ct, L"Insert &Guest Tools CD\tRight Ctrl+D"), "tools CD item: %ls", ct);
+        CHECK(!wcscmp(ct, L"&Guest Tools CD\tRight Ctrl+D"), "tools CD item: %ls", ct);
         CHECK(!(GetMenuState(bar, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND) & MF_GRAYED) &&
               !(GetMenuState(bar, VMW_ID(VMC_CD_EJECT), MF_BYCOMMAND) & MF_GRAYED) &&
               !(GetMenuState(bar, VMW_ID(VMC_CD_INSERT), MF_BYCOMMAND) & MF_GRAYED), "CD drive: Insert disc/tools, Eject there");
@@ -1014,8 +1015,15 @@ int main(int argc, char **argv)
               (GetMenuState(bar, VMW_ID(VMC_CD_EJECT), MF_BYCOMMAND) & MF_GRAYED) &&
               (GetMenuState(bar, VMW_ID(VMC_CD_INSERT), MF_BYCOMMAND) & MF_GRAYED) && wcsstr(ct, L"no CD drive"),
               "no CD drive: greyed, says why (%ls)", ct);
+        st_tools = st_tools_next = 1;   /* -engine hcs: no disc changes while it runs, but the switch for the next start works */
+        SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
+        GetMenuStringW(bar, VMW_ID(VMC_CD_TOOLS), ct, 160, MF_BYCOMMAND);
+        UINT ts = GetMenuState(bar, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND);
+        CHECK(!(ts & MF_GRAYED) && (ts & MF_CHECKED) && wcsstr(ct, L"next start"), "for the next start: ticked, enabled (%ls)", ct);
+        st_tools = st_tools_next = 0;
         st_cdrom = 1;
         SendMessageW(h, WM_INITMENUPOPUP, (WPARAM)GetSubMenu(bar, 2), 2);
+        CHECK(!(GetMenuState(bar, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND) & MF_CHECKED), "the disc is out: no tick");
         CHECK(!(GetMenuState(bar, VMW_ID(VMC_CD_TOOLS), MF_BYCOMMAND) & MF_GRAYED), "CD drive again: enabled");
         int b0 = ran[VMC_CD_TOOLS], b1 = ran[VMC_CD_EJECT], b2 = ran[VMC_CD_INSERT];
         cmd(h, VMC_CD_TOOLS);

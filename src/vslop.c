@@ -4994,7 +4994,7 @@ static void win_cmd(HWND h, int cmd)
     case VMC_SEND_WIN: win_key_event(0x5B, 1, 1); win_key_event(0x5B, 1, 0); break;   /* Host+W */
     case VMC_CD_TOOLS: case VMC_CD_EJECT: {   /* the CD drive's disc (control.c) */
         char msg[1500];
-        if (cmd == VMC_CD_TOOLS) ctl_cdrom_insert(1, NULL, msg, sizeof msg);
+        if (cmd == VMC_CD_TOOLS) ctl_tools_toggle(msg, sizeof msg);
         else ctl_cdrom_eject(msg, sizeof msg);
         win_note("%s", msg);
         break; }
@@ -5031,6 +5031,7 @@ static void win_state(VmwState *s)
     s->recording = host_record_active();
     s->usb = g_usb;
     s->cdrom = ctl_cdrom_drive(0) != NULL;
+    s->tools = ctl_tools_in();
     s->monitors = g_vga_virtio ? g_monitors : 1;
     for (int k = 0; k < s->monitors && k < 4; k++) s->monitor_on[k] = vgpu_monitor_on(k) > 0;
     LOCK();
