@@ -17,7 +17,7 @@ import shutil
 import stat
 import sys
 
-IMAGES = (".img", ".raw", ".vdi", ".vhd", ".vhdx", ".avhdx", ".vmdk", ".qcow2", ".vmgs", ".state")
+IMAGES = (".img", ".raw", ".vdi", ".vhd", ".vhdx", ".avhdx", ".vmdk", ".qcow2", ".vmgs", ".state", ".snap")
 NAME = re.compile(r"build/[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
 

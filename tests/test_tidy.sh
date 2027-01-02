@@ -24,7 +24,7 @@ fill() {
     rm -rf "${T:?}/repo/build" "${T:?}/outside"
     mkdir -p "$T/outside/pre/drive_c" build/a/sub build/a/wp/drive_c/windows build/a/wp/dosdevices build/b "build/a/half/drive_c"
     touch "$T/outside/x.img" "$T/outside/pre/system.reg" "$T/outside/pre/drive_c/f" x.img build/top.img build/b/b.img
-    touch build/a/d.img build/a/d.VHDX "build/a/sub/with space.vdi" build/a/sub/s.state build/a/prog build/a/log.txt build/a/tools.iso
+    touch build/a/d.snap build/a/d.img build/a/d.VHDX "build/a/sub/with space.vdi" build/a/sub/s.state build/a/prog build/a/log.txt build/a/tools.iso
     touch build/a/wp/system.reg build/a/wp/drive_c/windows/f build/a/half/drive_c/keep
     ln -s "$T/outside" build/a/wp/dosdevices/z:
     ln -s "$T/outside" build/a/linkdir
@@ -34,9 +34,9 @@ fill() {
     ln -s a build/link
 }
 outside() { there "$T/outside/x.img" "$T/outside/pre/system.reg" "$T/outside/pre/drive_c/f" x.img build/top.img build/b/b.img; }
-all() { there build/a/d.img build/a/d.VHDX "build/a/sub/with space.vdi" build/a/sub/s.state build/a/wp/drive_c/windows/f build/a/link.img; }
+all() { there build/a/d.snap build/a/d.img build/a/d.VHDX "build/a/sub/with space.vdi" build/a/sub/s.state build/a/wp/drive_c/windows/f build/a/link.img; }
 tidied() {
-    gone build/a/d.img build/a/d.VHDX "build/a/sub/with space.vdi" build/a/sub/s.state build/a/wp build/a/link.img
+    gone build/a/d.snap build/a/d.img build/a/d.VHDX "build/a/sub/with space.vdi" build/a/sub/s.state build/a/wp build/a/link.img
     there build/a/prog build/a/log.txt build/a/tools.iso build/a/half/drive_c/keep build/a/linkdir build/a/linkprefix build/a/up
 }
 
