@@ -16,6 +16,11 @@ moves those lines under a new version heading (docs/RELEASING.md).
 ## [Unreleased]
 
 ### Added
+- Ubuntu guests show the VirtualSlop logo in the boot splash: the guest
+  tools' `install.sh` sets it up (from the next boot). A splash theme you
+  chose yourself stays; `--no-logo` skips it, `--remove-logo` undoes it. The
+  picture the firmware draws before GRUB under the HCS engine stays. Needs
+  the guest tools disc of this version.
 - HCS: sound and the microphone for Windows guests (`-audio`, `-mic`,
   Settings > Sound, Devices > Microphone, the control port's `mic`). The
   guest tools install a virtual sound card (App Sandbox Virtual Audio,

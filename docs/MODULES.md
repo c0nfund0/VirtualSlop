@@ -325,6 +325,9 @@ How the build and tests compile these: docs/CODING.md 1.3a.
   `tools/guest-tools/` (`windows/install.ps1` checks signatures before
   installing). `--check-updates` only reports. `tests/test_guest_tools.sh`
   checks the second CD drive on AHCI and IDE
+- `tools/guest-tools/linux/vslop-logo.sh` - the VirtualSlop logo in an Ubuntu
+  guest's boot splash (run by `linux/install.sh`; the logo is
+  `docs/assets/vslop-icon.png`). `tests/test_guest_logo.sh`
 - the HCS engine's guest side (docs/HCS_ENGINE.md "Preparing the guest"):
   `tools/guest-agent/win/vslop-screen.c` (the VSlopScreen service: the
   fast view's capture, input replay, the staged folder; its desktop

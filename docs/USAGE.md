@@ -2525,6 +2525,16 @@ runs (`-mem-max`). `windows\serial-console.ps1` optionally turns on Windows' ser
 Linux guests need nothing (in-kernel drivers); `linux/README.txt` has the
 mount commands.
 
+**Ubuntu's boot splash.** `sh install.sh` (as your desktop user, see
+`linux/README.txt`) also makes the boot splash show the VirtualSlop logo
+instead of the firmware's, from the next boot. It adds a Plymouth theme
+"vslop" and rebuilds the initramfs. A splash theme you chose yourself, and
+any distribution but Ubuntu, is left as it is; Ubuntu flavours with a theme
+of their own (Kubuntu, Xubuntu) need `--logo`. `--no-logo` skips it;
+`sh install.sh --remove-logo` brings the previous splash back, and later runs
+then leave it. Under the HCS engine the picture Hyper-V's firmware draws
+before GRUB stays.
+
 The disc is built from pinned versions in `tools/guest-tools.lock`
 (virtio-win 0.1.302, BSD-3-Clause; WinFsp 2.2, GPLv3 with a FLOSS
 exception), each download checked against its SHA-256; no third-party
